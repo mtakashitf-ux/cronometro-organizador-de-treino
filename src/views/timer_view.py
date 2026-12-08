@@ -17,6 +17,7 @@ from alert_service import AlertService
 from database import Database
 from models import TimerConfig
 from notification_service import BackgroundNotifier, build_running_info
+from views.dial import BASE, TimerDial
 from timer_service import (
     AMRAP,
     COUNTDOWN,
@@ -37,10 +38,10 @@ from timer_service import (
 TICK_SEC = 0.05
 PHASE_COLORS = {PREP: theme.WARNING, WORK: theme.ACCENT, REST: theme.REST}
 REST_PRESETS = [30, 60, 90, 120, 180]
-RING_SIZE = 250
-DIAL_W = 360
-PLAY_SIZE = 170
-SIDE_SIZE = 60
+DIAL_W = BASE
+# Altura aproximada de tudo que não é o mostrador nem o tempo (cabeçalho,
+# chips, textos, atalhos, botões de baixo), usada para caber em telas baixas.
+FIXED_H = 330
 # Tamanhos base do display (largura de referência ~412 dp).
 MM_SIZE, SS_SIZE, MS_SIZE = 60, 88, 36
 # Largura que "00:00.000" ocupa no tamanho base, com folga para fonte do
@@ -125,27 +126,16 @@ class TimerView(ft.Column):
         time_row = ft.Row([self.time_text], alignment=ft.MainAxisAlignment.CENTER)
         self.sub_text = ft.Text("", size=16, color=theme.TEXT_MUTED, text_align=ft.TextAlign.CENTER)
 
-        # Dial: anel de progresso + botão play central + botões laterais.
-        self.ring = self._make_ring(RING_SIZE, 16)
-        self.play_icon = ft.Icon(ft.Icons.PLAY_ARROW_ROUNDED, size=88, color=theme.TEXT)
-        self.play_btn = play_btn = ft.Container(
-            content=self.play_icon,
-            width=PLAY_SIZE,
-            height=PLAY_SIZE,
-            border_radius=PLAY_SIZE / 2,
-            bgcolor=theme.SURFACE,
-            alignment=ft.Alignment.CENTER,
-            on_click=self._on_play,
-            ink=True,
+        # Mostrador: escala 0-60, ponteiros arrastáveis, anel, play e botões laterais.
+        self.dial = dial = TimerDial(
+            on_play=self._on_play,
+            on_left=self._on_left,
+            on_right=self._on_right,
+            can_drag=self._can_drag,
+            current_seconds=lambda: float(self.engine.cfg.total_sec),
+            on_drag=self._on_dial_drag,
+            on_drag_end=self._on_dial_drag_end,
         )
-        self.left_btn = self._side_button(ft.Colors.WHITE, ft.Colors.BLACK, self._on_left)
-        self.right_btn = self._side_button(theme.ACCENT, ft.Colors.WHITE, self._on_right)
-        self.ring_box = ft.Container(self.ring)
-        self.play_box = ft.Container(play_btn)
-        self.left_box = ft.Container(self.left_btn, left=0)
-        self.right_box = ft.Container(self.right_btn, right=0)
-        self.dial = dial = ft.Stack(controls=[self.ring_box, self.play_box, self.left_box, self.right_box])
-        self._layout_dial()
 
         self.presets_row = ft.Row(
             [
@@ -213,65 +203,25 @@ class TimerView(ft.Column):
 
     # ---------- layout responsivo ----------
 
-    def _layout_dial(self) -> None:
-        k = self._scale
-        ring, play, side, dial_w = RING_SIZE * k, PLAY_SIZE * k, SIDE_SIZE * k, DIAL_W * k
-        self.dial.width, self.dial.height = dial_w, ring
-        # O ProgressRing não reaplica width/height depois de montado: recria.
-        if self.ring.width != ring:
-            old = self.ring
-            self.ring = self._make_ring(ring, 16 * k)
-            self.ring.value, self.ring.color = old.value, old.color
-            self.ring_box.content = self.ring
-        self.ring_box.width = self.ring_box.height = ring
-        self.ring_box.left, self.ring_box.top = (dial_w - ring) / 2, 0
-        self.play_btn.width = self.play_btn.height = play
-        self.play_btn.border_radius = play / 2
-        self.play_icon.size = 88 * k
-        self.play_box.left, self.play_box.top = (dial_w - play) / 2, (ring - play) / 2
-        for btn in (self.left_btn, self.right_btn):
-            btn.width = btn.height = side
-            btn.border_radius = side / 2
-        self.left_box.top = self.right_box.top = (ring - side) / 2
-
-    @staticmethod
-    def _make_ring(size: float, stroke: float) -> ft.ProgressRing:
-        return ft.ProgressRing(
-            value=1.0,
-            width=size,
-            height=size,
-            stroke_width=stroke,
-            stroke_align=-1,  # traço por dentro da caixa: não é cortado pelo Stack
-            color=theme.ACCENT,
-            bgcolor=theme.SURFACE_ALT,
-            stroke_cap=ft.StrokeCap.ROUND,
-        )
-
     def _on_resize(self, e: ft.LayoutSizeChangeEvent) -> None:
-        width = e.width or 0
+        width, height = e.width or 0, e.height or 0
         if width <= 0:
             return
-        scale = max(0.6, min(1.0, (width - 32) / TIME_BASE_W, (width - 8) / DIAL_W))
-        if abs(scale - self._scale) < 0.01:
+        scale = max(0.6, min(1.0, (width - 32) / TIME_BASE_W))
+        dial = min(1.0, (width - 8) / DIAL_W)
+        if height > 0:
+            dial = min(dial, (height - FIXED_H - 110 * scale) / DIAL_W)
+        dial = max(0.55, dial)
+        if abs(scale - self._scale) < 0.01 and abs(dial - self.dial.k) < 0.01:
             return
         self._scale = scale
         self.mm_span.style.size = self.colon_span.style.size = MM_SIZE * scale
         self.ss_span.style.size = SS_SIZE * scale
         self.ms_span.style.size = MS_SIZE * scale
-        self._layout_dial()
+        if abs(dial - self.dial.k) >= 0.01:
+            self.dial.layout(dial)
+            self._render(self.engine.snapshot())
         self._safe_update()
-
-    def _side_button(self, bg: str, fg: str, handler) -> ft.Container:
-        return ft.Container(
-            content=ft.Text("", size=18, weight=ft.FontWeight.W_700, color=fg),
-            width=SIDE_SIZE,
-            height=SIDE_SIZE,
-            border_radius=SIDE_SIZE / 2,
-            bgcolor=bg,
-            alignment=ft.Alignment.CENTER,
-            on_click=handler,
-            ink=True,
-        )
 
     # ---------- modo ----------
 
@@ -296,10 +246,8 @@ class TimerView(ft.Column):
             EMOM: (None, None),
             AMRAP: (None, "+1"),
         }[mode]
-        for btn, label in zip((self.left_btn, self.right_btn), side):
-            btn.visible = label is not None
-            btn.content.value = label or ""
-            btn.content.size = 14 if label == "Volta" else 18
+        for idx, label in enumerate(side):
+            self.dial.set_side(idx, label)
         self.presets_row.visible = mode == COUNTDOWN
         self.edit_btn.opacity = 0.35 if mode == STOPWATCH else 1.0
         self._render(self.engine.snapshot())
@@ -339,14 +287,17 @@ class TimerView(ft.Column):
             elif s.mode in (TABATA, EMOM):
                 self.sub_text.value = f"Total restante {format_short(self.engine.total_duration() - s.elapsed)}"
             else:
-                self.sub_text.value = "+1 soma 1 min · +15 soma 15 s"
+                self.sub_text.value = (
+                    "+1 soma 1 min · +15 soma 15 s" if s.running else "Arraste os ponteiros ou use +1 / +15"
+                )
 
         self.phase_text.color = color
         self.ss_span.style.color = color
         self.ms_span.style.color = color
-        self.ring.color = color
-        self.ring.value = max(0.0, min(1.0, s.progress))
-        self.play_icon.icon = ft.Icons.PAUSE_ROUNDED if s.running else ft.Icons.PLAY_ARROW_ROUNDED
+        self.dial.set_ring(max(0.0, min(1.0, s.progress)), color)
+        self.dial.set_playing(s.running)
+        self.dial.set_time(s.display_seconds)
+        self.dial.set_draggable(self._can_drag())
         self._set_chips_enabled(not s.running)
 
     def _safe_update(self) -> None:
@@ -533,6 +484,29 @@ class TimerView(ft.Column):
                 pass
         if reset:
             self._on_reset(None)
+
+    # ---------- arraste dos ponteiros ----------
+
+    def _can_drag(self) -> bool:
+        return self.mode == COUNTDOWN and not self.engine.running
+
+    def _on_dial_drag(self, seconds: int) -> None:
+        """Durante o arraste: só atualiza o motor e a tela (salva no fim)."""
+        cfg = TimerConfig.from_dict(self.engine.cfg.to_dict())
+        cfg.total_sec = seconds
+        self.engine.configure(cfg)
+        self._last_segment = -1
+        self._last_whole = None
+        self._render(self.engine.snapshot())
+        self._safe_update()
+
+    def _on_dial_drag_end(self, seconds: int) -> None:
+        cfg = TimerConfig.from_dict(self.engine.cfg.to_dict())
+        cfg.total_sec = max(5, seconds)
+        self._save_cfg(cfg)
+        self.engine.configure(cfg)
+        self._render(self.engine.snapshot())
+        self._safe_update()
 
     # ---------- handlers ----------
 
