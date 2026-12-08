@@ -1,0 +1,17 @@
+[project]
+name = "app-treino"
+version = "0.1.0"
+description = "Cronômetro e organizador de treinos 100% offline"
+requires-python = ">=3.10"
+dependencies = [
+    "flet==1.1.4",
+    "flet-audio==1.1.4",
+]
+
+[tool.flet]
+org = "com.mtakashi"
+product = "Treino"
+company = "Mauro Takashi"
+
+[tool.flet.app]
+path = "src"
