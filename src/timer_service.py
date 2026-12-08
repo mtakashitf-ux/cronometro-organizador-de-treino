@@ -1,7 +1,9 @@
 """Motor do cronômetro, sem dependência de UI.
 
-O tempo é calculado a partir de time.monotonic() (não de contagem de ticks),
+O tempo é calculado a partir de um relógio monotônico (não de contagem de ticks),
 então a precisão não depende da frequência com que a tela é atualizada.
+No Android/Linux usa CLOCK_BOOTTIME, que continua contando com o aparelho em
+suspensão (tela desligada); time.monotonic() para durante a suspensão.
 A UI chama snapshot() num loop asyncio e reage às mudanças de fase.
 """
 
@@ -94,8 +96,22 @@ def build_segments(cfg: TimerConfig) -> list[Segment]:
     return segs
 
 
+def _make_clock() -> Callable[[], float]:
+    boottime = getattr(time, "CLOCK_BOOTTIME", None)
+    if boottime is not None:
+        try:
+            time.clock_gettime(boottime)
+            return lambda: time.clock_gettime(boottime)
+        except OSError:
+            pass
+    return time.monotonic
+
+
+default_clock = _make_clock()
+
+
 class TimerEngine:
-    def __init__(self, cfg: TimerConfig | None = None, clock: Callable[[], float] = time.monotonic):
+    def __init__(self, cfg: TimerConfig | None = None, clock: Callable[[], float] = default_clock):
         self._clock = clock
         self.configure(cfg or DEFAULT_CONFIGS[STOPWATCH])
 
@@ -171,6 +187,12 @@ class TimerEngine:
                 return i, t, d - t
             t -= d
         return len(self.segments), 0.0, 0.0
+
+    def remaining_total(self) -> float:
+        """Tempo até o fim do último segmento (0 no cronômetro geral)."""
+        if self.cfg.mode == STOPWATCH:
+            return 0.0
+        return max(0.0, self.total_duration() - self.elapsed())
 
     @property
     def finished(self) -> bool:
