@@ -22,9 +22,30 @@ AMRAP = "amrap"
 MODES = {
     STOPWATCH: "Geral",
     COUNTDOWN: "Descanso",
-    TABATA: "Tabata",
-    EMOM: "EMOM",
-    AMRAP: "AMRAP",
+    TABATA: "Intervalado",
+    EMOM: "Meta por minuto",
+    AMRAP: "Contra o relógio",
+}
+
+# Explicação curta de cada modo (aberta pelo ícone "!" na tela).
+MODE_HELP = {
+    TABATA: (
+        "Alterna tempo de esforço e de descanso, repetindo por vários rounds "
+        "(ex.: 20 s forte + 10 s parado, 8 vezes).\n\n"
+        "Como usar: toque no lápis para definir trabalho, descanso, rounds e "
+        "preparação. Aperte play e siga as cores: laranja = esforço, verde = descanso."
+    ),
+    EMOM: (
+        "A cada minuto começa um novo round. Faça a meta de repetições do "
+        "exercício e descanse o que sobrar do minuto.\n\n"
+        "Como usar: toque no lápis para definir a duração do intervalo e quantos "
+        "rounds. Aperte play; o bipe marca o início de cada round."
+    ),
+    AMRAP: (
+        "Faça o máximo de rounds possível dentro do tempo total.\n\n"
+        "Como usar: toque no lápis para definir a duração. Aperte play e toque "
+        "em +1 sempre que completar um round. No fim aparece o total de rounds."
+    ),
 }
 
 # Tipos de fase: definem a cor e o som na UI.
@@ -90,7 +111,7 @@ def build_segments(cfg: TimerConfig) -> list[Segment]:
         for r in range(1, cfg.rounds + 1):
             segs.append(Segment(WORK, float(cfg.work_sec), r, f"MINUTO {r}"))
     elif cfg.mode == AMRAP:
-        segs.append(Segment(WORK, float(cfg.total_sec), 1, "AMRAP"))
+        segs.append(Segment(WORK, float(cfg.total_sec), 1, "CONTRA O RELÓGIO"))
     else:
         raise ValueError(f"modo desconhecido: {cfg.mode}")
     return segs

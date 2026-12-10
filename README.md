@@ -5,13 +5,13 @@ Python + Flet + SQLite.
 
 <p>
   <img src="docs/etapa2-descanso.png" width="230" alt="Descanso">
-  <img src="docs/etapa2-tabata.png" width="230" alt="Tabata">
+  <img src="docs/etapa2-tabata.png" width="230" alt="Intervalado">
   <img src="docs/etapa3-ficha.png" width="230" alt="Ficha de treino">
 </p>
 
 ## Funcionalidades
 
-- **Cronômetro** em 5 modos: Geral (com voltas), Descanso (+1 min / +15 s e atalhos), Tabata, EMOM e AMRAP (contador de rounds).
+- **Cronômetro** em 5 modos: Geral (com voltas), Descanso (+1 min / +15 s e atalhos), Intervalado (estilo Tabata), Meta por minuto (EMOM) e Contra o relógio (AMRAP, contador de rounds). O ícone "!" em cada modo explica como usar.
 - Roda em `asyncio`: o tempo continua correndo enquanto você navega ou edita cargas.
 - Alertas com bipe 3-2-1, som e vibração na troca de fase, flash na cor da fase e tela sempre ligada durante o timer.
 - **Mostrador com ponteiros**: escala 0-60; ponteiro pequeno = segundos (1 volta = 1 min), grande = minutos (1 volta = 1 h). Andam com o tempo e, no Descanso, dá para arrastar para ajustar o tempo (ímã leve de 15 s).

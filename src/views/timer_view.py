@@ -23,6 +23,7 @@ from timer_service import (
     COUNTDOWN,
     DEFAULT_CONFIGS,
     EMOM,
+    MODE_HELP,
     MODES,
     PREP,
     REST,
@@ -97,10 +98,30 @@ class TimerView(ft.Column):
         )
 
         self.mode_chips: dict[str, ft.Container] = {}
+        self._chip_labels: dict[str, ft.Text] = {}
+        self._chip_infos: dict[str, ft.Container] = {}
         for mode, label in MODES.items():
+            text = ft.Text(label, weight=ft.FontWeight.W_600)
+            parts: list[ft.Control] = [text]
+            if mode in MODE_HELP:
+                # Ícone "!" com toque próprio: abre a explicação sem trocar de modo.
+                info = ft.Container(
+                    content=ft.Text("!", size=12, weight=ft.FontWeight.W_900),
+                    width=18,
+                    height=18,
+                    border_radius=9,
+                    border=ft.Border.all(1.5, theme.TEXT_MUTED),
+                    alignment=ft.Alignment.CENTER,
+                    data=mode,
+                    on_click=self._on_mode_help,
+                    tooltip="Como usar",
+                )
+                self._chip_infos[mode] = info
+                parts.append(info)
+            self._chip_labels[mode] = text
             self.mode_chips[mode] = ft.Container(
-                content=ft.Text(label, weight=ft.FontWeight.W_600),
-                padding=ft.Padding.symmetric(horizontal=16, vertical=8),
+                content=ft.Row(parts, spacing=6, tight=True),
+                padding=ft.Padding.only(left=16, right=12 if mode in MODE_HELP else 16, top=8, bottom=8),
                 border_radius=20,
                 data=mode,
                 on_click=self._on_mode_click,
@@ -236,8 +257,13 @@ class TimerView(ft.Column):
             self.db.set_setting("timer_last_mode", mode)
         for m, chip in self.mode_chips.items():
             selected = m == mode
+            fg = ft.Colors.WHITE if selected else theme.TEXT_MUTED
             chip.bgcolor = theme.ACCENT if selected else theme.SURFACE_ALT
-            chip.content.color = ft.Colors.WHITE if selected else theme.TEXT_MUTED
+            self._chip_labels[m].color = fg
+            if m in self._chip_infos:
+                info = self._chip_infos[m]
+                info.content.color = fg
+                info.border = ft.Border.all(1.5, fg)
 
         side = {
             STOPWATCH: (None, "Volta"),
@@ -412,7 +438,7 @@ class TimerView(ft.Column):
         if self.mode == COUNTDOWN:
             detail = f"Descanso de {format_short(self.engine.total_duration())} terminou"
         elif self.mode == AMRAP:
-            detail = f"AMRAP terminou · {self.engine.amrap_rounds} rounds"
+            detail = f"{MODES[AMRAP]} terminou · {self.engine.amrap_rounds} rounds"
         else:
             detail = f"{MODES[self.mode]} terminou · {cfg.rounds} rounds"
 
@@ -515,6 +541,15 @@ class TimerView(ft.Column):
             return
         self._select_mode(e.control.data)
         self.update()
+
+    def _on_mode_help(self, e: ft.Event[ft.Container]) -> None:
+        mode = e.control.data
+        dialog = ft.AlertDialog(
+            title=ft.Text(MODES[mode]),
+            content=ft.Text(MODE_HELP[mode], size=15),
+            actions=[ft.TextButton("Entendi", on_click=lambda _: self.page.pop_dialog())],
+        )
+        self.page.show_dialog(dialog)
 
     def _on_play(self, e) -> None:
         if self.engine.running:

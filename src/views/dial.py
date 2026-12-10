@@ -122,14 +122,16 @@ class TimerDial(ft.Container):
             content=ft.Stack(
                 [
                     face,
-                    self.min_hand,
-                    self.sec_hand,
                     ft.Container(
                         width=bg_d, height=bg_d, border_radius=bg_d / 2, bgcolor="#1A1715",
                         left=c - bg_d / 2, top=c - bg_d / 2,
                     ),
                     ft.Container(self.ring, width=ring_d, height=ring_d, left=c - ring_d / 2, top=c - ring_d / 2),
                     ft.Container(play_btn, left=c - play_d / 2, top=c - play_d / 2),
+                    # Ponteiros por último: ficam desenhados por cima do círculo e do anel.
+                    # TransparentPointer deixa o toque passar para o play que está embaixo.
+                    ft.TransparentPointer(self.min_hand, left=0, top=0),
+                    ft.TransparentPointer(self.sec_hand, left=0, top=0),
                 ],
                 width=d,
                 height=d,
@@ -228,8 +230,6 @@ class TimerDial(ft.Container):
             content=ft.Stack(parts, width=d, height=d),
             width=d,
             height=d,
-            left=0,
-            top=0,
         )
 
     def _side_button(self, size, bg, fg, handler, state) -> ft.Container:
