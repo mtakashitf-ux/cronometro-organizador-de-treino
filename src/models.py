@@ -48,11 +48,13 @@ class Exercise:
     rest_sec: int = 60
     notes: str = ""
     position: int = 0
+    warmup_sets: int = 0
 
     @property
     def summary(self) -> str:
         peso = f"{self.weight:g} kg" if self.weight else "peso corporal"
-        return f"{self.sets} x {self.reps} · {peso} · descanso {self.rest_label}"
+        aquec = f" (+{self.warmup_sets} aquec.)" if self.warmup_sets else ""
+        return f"{self.sets} x {self.reps}{aquec} · {peso} · descanso {self.rest_label}"
 
     @property
     def rest_label(self) -> str:
@@ -72,6 +74,7 @@ class Exercise:
             rest_sec=row["rest_sec"],
             notes=row["notes"],
             position=row["position"],
+            warmup_sets=row["warmup_sets"],
         )
 
 
@@ -98,6 +101,119 @@ class LoadRecord:
             reps=row["reps"],
             weight=row["weight"],
             performed_at=row["performed_at"],
+        )
+
+
+# Tipos de série (modelo Hevy/Strong). Só "aquecimento" fica fora das estatísticas.
+SET_KINDS = {
+    "normal": "Normal",
+    "aquecimento": "Aquecimento",
+    "falha": "Até a falha",
+    "drop": "Drop set",
+}
+WARMUP = "aquecimento"
+
+
+@dataclass
+class SetEntry:
+    """Uma série executada: carga, repetições e tipo."""
+
+    reps: int
+    weight: float
+    kind: str = "normal"
+    id: int = 0
+    position: int = 0
+
+    @property
+    def is_warmup(self) -> bool:
+        return self.kind == WARMUP
+
+    @property
+    def e1rm(self) -> float:
+        """1RM estimado (Epley). Só faz sentido até ~12 reps."""
+        if self.reps <= 0 or self.weight <= 0:
+            return 0.0
+        if self.reps == 1:
+            return self.weight
+        return self.weight * (1 + self.reps / 30)
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> "SetEntry":
+        return cls(
+            id=row["id"],
+            position=row["position"],
+            reps=row["reps"],
+            weight=row["weight"],
+            kind=row["kind"],
+        )
+
+
+def summarize_sets(sets: list[SetEntry]) -> tuple[int, int, float]:
+    """Resumo (séries, reps, carga) usando só séries válidas: carga máxima e reps feitas nela."""
+    work = [s for s in sets if not s.is_warmup]
+    if not work:
+        return 0, 0, 0.0
+    top = max(work, key=lambda s: (s.weight, s.reps))
+    return len(work), top.reps, top.weight
+
+
+# Formatos de resultado de WOD (modelo Wodify/SugarWOD), com os nomes usados no cronômetro.
+WOD_TYPES = {
+    "for_time": "Por tempo (For Time)",
+    "amrap": "Contra o relógio (AMRAP)",
+    "emom": "Meta por minuto (EMOM)",
+    "intervalado": "Intervalado (Tabata)",
+    "carga": "Carga máxima",
+    "outro": "Outro",
+}
+
+
+@dataclass
+class WodResult:
+    id: int
+    workout_id: int
+    performed_at: str
+    wod_type: str = "for_time"
+    time_sec: int = 0
+    rounds: int = 0
+    reps: int = 0
+    weight: float = 0.0
+    rx: bool = True
+    notes: str = ""
+
+    @property
+    def type_label(self) -> str:
+        return WOD_TYPES.get(self.wod_type, self.wod_type)
+
+    @property
+    def score(self) -> str:
+        """Placar no formato usual do CrossFit."""
+        t = self.wod_type
+        if t == "for_time":
+            m, s = divmod(max(0, self.time_sec), 60)
+            return f"{m}:{s:02d}"
+        if t == "amrap":
+            return f"{self.rounds} rounds + {self.reps} reps" if self.reps else f"{self.rounds} rounds"
+        if t in ("emom", "intervalado"):
+            base = f"{self.rounds} rounds"
+            return f"{base} · {self.reps} reps" if self.reps else base
+        if t == "carga":
+            return f"{self.weight:g} kg".replace(".", ",")
+        return self.notes.splitlines()[0] if self.notes else "feito"
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> "WodResult":
+        return cls(
+            id=row["id"],
+            workout_id=row["workout_id"],
+            performed_at=row["performed_at"],
+            wod_type=row["wod_type"],
+            time_sec=row["time_sec"],
+            rounds=row["rounds"],
+            reps=row["reps"],
+            weight=row["weight"],
+            rx=bool(row["rx"]),
+            notes=row["notes"],
         )
 
 

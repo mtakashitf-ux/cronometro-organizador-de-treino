@@ -8,6 +8,7 @@ import theme
 from database import Database
 from models import CATEGORIES, Workout
 from views.common import confirm, empty_state, toast
+from views.dashboard import Dashboard
 from views.workout_detail_view import WorkoutDetailView
 
 
@@ -75,11 +76,14 @@ class WorkoutsView(ft.Column):
                 expand=True,
             )
         else:
+            # Dashboard no topo, fichas logo abaixo (rolam juntos).
+            fichas_title = ft.Text("Minhas fichas", size=16, weight=ft.FontWeight.W_600, color=theme.TEXT_MUTED)
             body = ft.ListView(
                 expand=True,
                 padding=ft.Padding.symmetric(horizontal=16, vertical=8),
                 spacing=10,
-                controls=[self._workout_card(w) for w in workouts],
+                controls=[Dashboard(self.db), ft.Container(fichas_title, padding=ft.Padding.only(top=6, left=4)),
+                          *[self._workout_card(w) for w in workouts]],
             )
         return ft.Column([top, body], expand=True, spacing=0)
 

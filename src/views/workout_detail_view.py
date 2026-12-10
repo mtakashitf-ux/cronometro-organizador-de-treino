@@ -7,7 +7,7 @@ import flet as ft
 
 import theme
 from database import Database
-from models import Exercise, LoadRecord
+from models import Exercise, LoadRecord, SetEntry
 from views.common import (
     confirm,
     empty_state,
@@ -17,6 +17,10 @@ from views.common import (
     parse_int,
     toast,
 )
+from views.session_dialog import open_session_dialog, open_wod_dialog, planned_sets, sets_text
+
+# Modalidades que mostram o bloco de WOD (placar de CrossFit) na ficha.
+WOD_CATEGORIES = {"crossfit", "funcional", "cardio", "outro"}
 
 WEIGHT_STEP = 2.5
 UP = "#66BB6A"
@@ -113,6 +117,8 @@ class WorkoutDetailView(ft.Column):
         rows: list[ft.Control] = []
         if w.notes:
             rows.append(ft.Text(w.notes, color=theme.TEXT_MUTED, italic=True))
+        if w.category in WOD_CATEGORIES:
+            rows.append(self._wod_card())
         exercises = self.db.list_exercises(self.workout_id)
         if not exercises:
             rows.append(
@@ -144,10 +150,12 @@ class WorkoutDetailView(ft.Column):
         done_today = last_rec is not None and _is_today(last_rec.performed_at)
 
         if last_rec:
+            warm = sum(1 for st in self.db.set_logs(last_rec.id) if st.is_warmup)
+            warm_txt = f" +{warm} aquec." if warm else ""
             history_line = ft.Row(
                 [
                     ft.Text(
-                        f"Último: {fmt_num(last_rec.weight)} kg · {last_rec.sets}x{last_rec.reps} em "
+                        f"Último: {fmt_num(last_rec.weight)} kg · {last_rec.sets}x{last_rec.reps}{warm_txt} em "
                         f"{_fmt_date(last_rec.performed_at)}",
                         color=theme.TEXT_MUTED,
                         size=13,
@@ -201,7 +209,15 @@ class WorkoutDetailView(ft.Column):
                     bgcolor=theme.SURFACE_ALT,
                     on_click=lambda _: step_weight(WEIGHT_STEP),
                 ),
-                ft.Text(f"{ex.sets} x {ex.reps}", size=18, color=theme.TEXT, expand=True, text_align=ft.TextAlign.RIGHT),
+                ft.Column(
+                    [
+                        ft.Text(f"{ex.sets} x {ex.reps}", size=18, color=theme.TEXT),
+                        ft.Text(f"+{ex.warmup_sets} aquec.", size=12, color=theme.WARNING, visible=ex.warmup_sets > 0),
+                    ],
+                    spacing=0,
+                    expand=True,
+                    horizontal_alignment=ft.CrossAxisAlignment.END,
+                ),
             ],
             spacing=4,
         )
@@ -260,16 +276,103 @@ class WorkoutDetailView(ft.Column):
         self.update()
 
     def _register(self, ex: Exercise) -> None:
+        """Abre o editor de séries: hoje já registrado -> edita; senão parte do previsto na ficha."""
         ex = self.db.get_exercise(ex.id)
         last = self.db.last_load(ex.id)
-        if last is not None and _is_today(last.performed_at):
-            # Um registro por dia por exercício: atualizar substitui o de hoje.
-            self.db.delete_load(last.id)
-        self.db.log_load(ex.id, ex.sets, ex.reps, ex.weight)
-        delta, _, _ = compare(self.db.last_load(ex.id), self.db.previous_load(ex.id))
-        self._reload()
-        suffix = f" ({delta})" if delta else ""
-        toast(self.page, f"{ex.name}: {fmt_num(ex.weight)} kg {ex.sets}x{ex.reps} registrado{suffix}")
+        today_rec = last if last is not None and _is_today(last.performed_at) else None
+        initial = self.db.sets_for_record(today_rec) if today_rec else planned_sets(ex)
+
+        def save(sets: list[SetEntry]) -> None:
+            if today_rec is not None:
+                # Um registro por dia por exercício: atualizar substitui o de hoje.
+                self.db.delete_load(today_rec.id)
+            rec = self.db.log_session(ex.id, sets)
+            delta, _, _ = compare(rec, self.db.previous_load(ex.id))
+            self._reload()
+            suffix = f" ({delta})" if delta else ""
+            warm = sum(1 for st in sets if st.is_warmup)
+            warm_txt = f" +{warm} aquec." if warm else ""
+            toast(self.page, f"{ex.name}: {fmt_num(rec.weight)} kg {rec.sets}x{rec.reps}{warm_txt} registrado{suffix}")
+
+        open_session_dialog(self.page, ex, initial, save)
+
+    # ---------- WOD ----------
+
+    def _wod_card(self) -> ft.Control:
+        wods = self.db.list_wods(self.workout_id, limit=2)
+        last = wods[0] if wods else None
+        if last:
+            rx = "Rx" if last.rx else "Adaptado"
+            info = ft.Text(
+                f"Último: {last.score} · {rx} · {_fmt_date(last.performed_at)}", color=theme.TEXT_MUTED, size=13
+            )
+        else:
+            info = ft.Text("Registre o placar do WOD: tempo, rounds + reps ou carga.", color=theme.TEXT_MUTED, size=13)
+        return ft.Container(
+            bgcolor=theme.SURFACE,
+            border_radius=14,
+            padding=ft.Padding.only(left=16, right=8, top=10, bottom=12),
+            content=ft.Column(
+                [
+                    ft.Row(
+                        [
+                            ft.Icon(ft.Icons.SPORTS_SCORE, color=theme.ACCENT),
+                            ft.Text("WOD", size=18, weight=ft.FontWeight.W_600, color=theme.TEXT, expand=True),
+                            ft.TextButton("Resultados", on_click=lambda _: self._open_wod_history()),
+                        ]
+                    ),
+                    info,
+                    ft.FilledButton(
+                        "Registrar WOD",
+                        icon=ft.Icons.CHECK,
+                        on_click=lambda _: self._register_wod(),
+                        style=ft.ButtonStyle(bgcolor=theme.ACCENT, color=ft.Colors.WHITE),
+                    ),
+                ],
+                spacing=6,
+            ),
+        )
+
+    def _register_wod(self) -> None:
+        wods = self.db.list_wods(self.workout_id, limit=1)
+
+        def save(values: dict) -> None:
+            r = self.db.log_wod(self.workout_id, **values)
+            self._reload()
+            toast(self.page, f"WOD registrado: {r.score}")
+
+        open_wod_dialog(self.page, save, wods[0] if wods else None)
+
+    def _open_wod_history(self) -> None:
+        wods = self.db.list_wods(self.workout_id)
+
+        def delete(wid: int) -> None:
+            self.db.delete_wod(wid)
+            self.page.pop_dialog()
+            self._reload()
+            self._open_wod_history()
+
+        tiles: list[ft.Control] = [
+            ft.ListTile(
+                dense=True,
+                title=ft.Text(f"{r.score} · {'Rx' if r.rx else 'Adaptado'}", color=theme.TEXT),
+                subtitle=ft.Text(
+                    f"{_fmt_date(r.performed_at)} · {r.type_label}" + (f"\n{r.notes}" if r.notes else ""),
+                    color=theme.TEXT_MUTED,
+                ),
+                trailing=ft.IconButton(
+                    ft.Icons.DELETE_OUTLINE, icon_color=theme.TEXT_MUTED, on_click=lambda _, i=r.id: delete(i)
+                ),
+            )
+            for r in wods
+        ] or [ft.Text("Nenhum resultado ainda.", color=theme.TEXT_MUTED)]
+        self.page.show_dialog(
+            ft.AlertDialog(
+                title=ft.Text("Resultados do WOD"),
+                content=ft.Column(tiles, scroll=ft.ScrollMode.AUTO, height=360, width=320),
+                actions=[ft.TextButton("Fechar", on_click=lambda _: self.page.pop_dialog())],
+            )
+        )
 
     def _move(self, ex: Exercise, direction: int) -> None:
         self.db.move_exercise(ex.id, direction)
@@ -291,6 +394,7 @@ class WorkoutDetailView(ft.Column):
         )
         sets = number_field("Séries", ex.sets if ex else 3)
         reps = number_field("Reps", ex.reps if ex else 10)
+        warmups = number_field("Aquecimento", ex.warmup_sets if ex else 0, "séries")
         weight = number_field("Carga", ex.weight if ex else 0, "kg", decimal=True)
         rest_total = ex.rest_sec if ex else 60
         rest_min = number_field("Descanso (min)", rest_total // 60, "min")
@@ -311,6 +415,7 @@ class WorkoutDetailView(ft.Column):
                 weight=max(0.0, parse_float(weight.value)),
                 rest_sec=parse_int(rest_min.value, 0, 0, 59) * 60 + parse_int(rest_s.value, 0, 0, 59),
                 notes=notes.value or "",
+                warmup_sets=parse_int(warmups.value, 0, 0, 9),
             )
             if ex is None:
                 self.db.add_exercise(self.workout_id, **values)
@@ -328,7 +433,7 @@ class WorkoutDetailView(ft.Column):
                     [
                         name,
                         ft.Row([sets, reps], spacing=12),
-                        ft.Row([weight]),
+                        ft.Row([weight, warmups], spacing=12),
                         ft.Row([rest_min, rest_s], spacing=12),
                         notes,
                     ],
@@ -361,12 +466,18 @@ class WorkoutDetailView(ft.Column):
                 ft.ListTile(
                     dense=True,
                     title=ft.Text(f"{fmt_num(rec.weight)} kg · {rec.sets}x{rec.reps}", color=theme.TEXT),
-                    subtitle=ft.Row(
+                    subtitle=ft.Column(
                         [
-                            ft.Text(_fmt_date(rec.performed_at), color=theme.TEXT_MUTED),
-                            delta_badge(rec, prev),
+                            ft.Row(
+                                [
+                                    ft.Text(_fmt_date(rec.performed_at), color=theme.TEXT_MUTED),
+                                    delta_badge(rec, prev),
+                                ],
+                                spacing=8,
+                            ),
+                            ft.Text(sets_text(self.db.sets_for_record(rec)), color=theme.TEXT_MUTED, size=12),
                         ],
-                        spacing=8,
+                        spacing=0,
                     ),
                     trailing=ft.IconButton(
                         ft.Icons.DELETE_OUTLINE,
