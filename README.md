@@ -8,6 +8,11 @@ Python + Flet + SQLite.
   <img src="docs/etapa2-tabata.png" width="230" alt="Intervalado">
   <img src="docs/etapa3-ficha.png" width="230" alt="Ficha de treino">
 </p>
+<p>
+  <img src="docs/etapa4-dashboard.png" width="230" alt="Dashboard">
+  <img src="docs/etapa4-registro-series.png" width="230" alt="Registro por série com aquecimento">
+  <img src="docs/etapa4-wod.png" width="230" alt="Placar de WOD">
+</p>
 
 ## Funcionalidades
 
@@ -19,6 +24,9 @@ Python + Flet + SQLite.
 - **Segundo plano (Android)**: com o app minimizado, uma notificação mostra o tempo correndo (foreground service) e o fim é agendado como alarme do sistema, que toca e acende a tela mesmo com o celular bloqueado.
 - **Fichas de treino** (CRUD completo, duplicar), exercícios com séries, reps, carga, descanso (min:seg) e observações.
 - **Registro de carga** com comparação automática com o treino anterior, recorde por exercício e histórico geral.
+- **Registro por série** (modelo Hevy/Strong): carga e reps de cada série, com tipo Normal, Aquecimento (A), Até a falha (F) ou Drop set (D). A ficha prevê quantas séries de aquecimento o exercício tem e já sugere a rampa de carga.
+- **Placar de WOD** (modelo Wodify/SugarWOD) nas fichas de CrossFit/funcional: Por tempo, AMRAP (rounds + reps), EMOM, Intervalado ou Carga máxima, com Rx/Adaptado e descrição dos movimentos.
+- **Dashboard** na aba Treinos: dias treinados (semana, 30 dias, média semanal, semanas seguidas e calendário de 13 semanas) e gráfico de evolução da carga máxima por exercício, com recorde e 1RM estimado (Epley). Séries de aquecimento nunca entram nos números.
 - Botão de descanso no exercício abre o cronômetro já configurado.
 - 100% offline: todos os dados ficam em SQLite no aparelho.
 
@@ -27,7 +35,8 @@ Python + Flet + SQLite.
 - `timer_service.py`: motor do cronômetro sem UI, baseado em `CLOCK_BOOTTIME` (continua contando com o aparelho em suspensão) e testado com relógio falso.
 - `dial_math.py` + `views/dial.py`: matemática do arraste dos ponteiros (ângulo, voltas, corretor de 15 s) separada do desenho em `flet.canvas`.
 - `notification_service.py`: notificação com cronômetro nativo do Android e alarme agendado via [flet-android-notifications](https://github.com/alex-stoica/flet-android-notifications).
-- `database.py`: camada SQLite com migração por `PRAGMA user_version`, chaves estrangeiras com `ON DELETE CASCADE`.
+- `database.py`: camada SQLite com migração por `PRAGMA user_version`, chaves estrangeiras com `ON DELETE CASCADE`. Cada registro guarda todas as séries (`set_logs`); o resumo em `load_history` usa só as séries válidas.
+- `stats.py` + `views/dashboard.py`: cálculos do dashboard sem UI (testados) e gráficos desenhados em `flet.canvas`, sem biblioteca extra no APK.
 - `views/`: telas em Flet; todas ficam montadas num `Stack` e só muda a visibilidade, para o timer seguir rodando entre abas.
 
 ## Estrutura
@@ -39,8 +48,9 @@ app-treino/
 ├── requirements.txt
 ├── src/
 │   ├── main.py           # entrada + barra de navegação
-│   ├── database.py       # SQLite: fichas, exercícios, histórico de carga, settings
-│   ├── models.py         # dataclasses
+│   ├── database.py       # SQLite: fichas, exercícios, séries, WODs, settings
+│   ├── models.py         # dataclasses (séries, WOD, cronômetro)
+│   ├── stats.py          # frequência e escala dos gráficos (testável)
 │   ├── timer_service.py  # motor do cronômetro (sem UI, testável)
 │   ├── dial_math.py      # ângulos e arraste dos ponteiros (testável)
 │   ├── alert_service.py  # bipes gerados em memória, alarme em loop, vibração
@@ -53,11 +63,14 @@ app-treino/
 │       ├── dial.py       # mostrador com ponteiros arrastáveis
 │       ├── workouts_view.py
 │       ├── workout_detail_view.py
+│       ├── session_dialog.py  # registro por série e placar de WOD
+│       ├── dashboard.py  # frequência + evolução de carga
 │       └── history_view.py
 └── tests/
     ├── test_background.py
     ├── test_database.py
     ├── test_dial_math.py
+    ├── test_stats.py
     └── test_timer_service.py
 ```
 
@@ -83,6 +96,7 @@ python -m unittest discover -s tests -v
 - [x] Etapa 3: organizador de treinos com histórico de carga
 - [x] Etapa 4: APK
 - [x] Alarme com janela de desbloqueio, notificação e alarme com tela desligada
+- [x] Dashboard (frequência e evolução de carga), registro por série com aquecimento, placar de WOD
 - [ ] Futuro: gamificação
 
 ## Gerar o APK
