@@ -2,6 +2,8 @@
 
 O loop de atualização roda em uma task asyncio (page.run_task), então a
 interface continua livre e o tempo segue correndo em outras abas.
+Com o app minimizado, o BackgroundNotifier mantém o processo vivo (foreground
+service) e agenda o alarme de fim no sistema para tocar com a tela desligada.
 """
 
 import asyncio
@@ -14,11 +16,14 @@ import theme
 from alert_service import AlertService
 from database import Database
 from models import TimerConfig
+from notification_service import BackgroundNotifier, build_running_info
+from views.dial import BASE, TimerDial
 from timer_service import (
     AMRAP,
     COUNTDOWN,
     DEFAULT_CONFIGS,
     EMOM,
+    MODE_HELP,
     MODES,
     PREP,
     REST,
@@ -34,21 +39,32 @@ from timer_service import (
 TICK_SEC = 0.05
 PHASE_COLORS = {PREP: theme.WARNING, WORK: theme.ACCENT, REST: theme.REST}
 REST_PRESETS = [30, 60, 90, 120, 180]
-RING_SIZE = 250
-DIAL_W = 360
-PLAY_SIZE = 170
-SIDE_SIZE = 60
+DIAL_W = BASE
+# Altura aproximada de tudo que não é o mostrador nem o tempo (cabeçalho,
+# chips, textos, atalhos, botões de baixo), usada para caber em telas baixas.
+FIXED_H = 330
+# Tamanhos base do display (largura de referência ~412 dp).
+MM_SIZE, SS_SIZE, MS_SIZE = 60, 88, 36
+# Largura que "00:00.000" ocupa no tamanho base, com folga para fonte do
+# sistema ampliada (acessibilidade do Android, até ~130%).
+TIME_BASE_W = 345
+UNLOCK_THRESHOLD = 92  # % do slider para desbloquear o alarme
 
 
 class TimerView(ft.Column):
-    def __init__(self, db: Database, alerts: AlertService):
+    def __init__(self, db: Database, alerts: AlertService, notifier: BackgroundNotifier | None = None):
         super().__init__(expand=True, spacing=0, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
         self.db = db
         self.alerts = alerts
+        self.notifier = notifier
         self.engine = TimerEngine()
         self._loop_active = False
         self._last_segment = -1
         self._last_whole = None
+        self._scale = 1.0
+        self._bg_lock = asyncio.Lock()
+        self.app_visible = True
+        self._alarm_dialog: ft.AlertDialog | None = None
         self._build()
         self.alerts.sound_enabled = self.db.get_setting("sound", "1") == "1"
         self._sync_sound_icon()
@@ -82,10 +98,30 @@ class TimerView(ft.Column):
         )
 
         self.mode_chips: dict[str, ft.Container] = {}
+        self._chip_labels: dict[str, ft.Text] = {}
+        self._chip_infos: dict[str, ft.Container] = {}
         for mode, label in MODES.items():
+            text = ft.Text(label, weight=ft.FontWeight.W_600)
+            parts: list[ft.Control] = [text]
+            if mode in MODE_HELP:
+                # Ícone "!" com toque próprio: abre a explicação sem trocar de modo.
+                info = ft.Container(
+                    content=ft.Text("!", size=12, weight=ft.FontWeight.W_900),
+                    width=18,
+                    height=18,
+                    border_radius=9,
+                    border=ft.Border.all(1.5, theme.TEXT_MUTED),
+                    alignment=ft.Alignment.CENTER,
+                    data=mode,
+                    on_click=self._on_mode_help,
+                    tooltip="Como usar",
+                )
+                self._chip_infos[mode] = info
+                parts.append(info)
+            self._chip_labels[mode] = text
             self.mode_chips[mode] = ft.Container(
-                content=ft.Text(label, weight=ft.FontWeight.W_600),
-                padding=ft.Padding.symmetric(horizontal=16, vertical=8),
+                content=ft.Row(parts, spacing=6, tight=True),
+                padding=ft.Padding.only(left=16, right=12 if mode in MODE_HELP else 16, top=8, bottom=8),
                 border_radius=20,
                 data=mode,
                 on_click=self._on_mode_click,
@@ -95,57 +131,31 @@ class TimerView(ft.Column):
         self.phase_text = ft.Text("", size=16, weight=ft.FontWeight.W_700)
         self.round_text = ft.Text("", size=16, color=theme.TEXT_MUTED)
 
-        self.mm_text = ft.Text("00", size=60, weight=ft.FontWeight.W_200, color=theme.TEXT)
-        self.ss_text = ft.Text("00", size=88, weight=ft.FontWeight.W_500, color=theme.ACCENT)
-        self.ms_text = ft.Text(".000", size=36, weight=ft.FontWeight.W_500, color=theme.ACCENT)
-        # Larguras fixas evitam que os dígitos "pulem" a cada atualização.
-        time_row = ft.Row(
-            [
-                ft.Container(self.mm_text, width=78, alignment=ft.Alignment.BOTTOM_RIGHT),
-                ft.Text(":", size=60, weight=ft.FontWeight.W_200, color=theme.TEXT),
-                ft.Container(self.ss_text, width=110, alignment=ft.Alignment.BOTTOM_CENTER),
-                ft.Container(
-                    self.ms_text, width=88, alignment=ft.Alignment.BOTTOM_LEFT, padding=ft.Padding.only(bottom=14)
-                ),
-            ],
-            alignment=ft.MainAxisAlignment.CENTER,
-            vertical_alignment=ft.CrossAxisAlignment.END,
-            spacing=0,
+        # Um único Text com spans: as partes dividem a mesma linha de base e
+        # nunca quebram linha nem ficam presas em caixas de largura fixa
+        # (antes o ".000" transbordava com a fonte do sistema ampliada).
+        self.mm_span = ft.TextSpan("00", ft.TextStyle(size=MM_SIZE, weight=ft.FontWeight.W_200, color=theme.TEXT))
+        self.colon_span = ft.TextSpan(":", ft.TextStyle(size=MM_SIZE, weight=ft.FontWeight.W_200, color=theme.TEXT))
+        self.ss_span = ft.TextSpan("00", ft.TextStyle(size=SS_SIZE, weight=ft.FontWeight.W_500, color=theme.ACCENT))
+        self.ms_span = ft.TextSpan(".000", ft.TextStyle(size=MS_SIZE, weight=ft.FontWeight.W_500, color=theme.ACCENT))
+        self.time_text = ft.Text(
+            spans=[self.mm_span, self.colon_span, self.ss_span, self.ms_span],
+            no_wrap=True,
+            max_lines=1,
+            text_align=ft.TextAlign.CENTER,
         )
+        time_row = ft.Row([self.time_text], alignment=ft.MainAxisAlignment.CENTER)
         self.sub_text = ft.Text("", size=16, color=theme.TEXT_MUTED, text_align=ft.TextAlign.CENTER)
 
-        # Dial: anel de progresso + botão play central + botões laterais.
-        self.ring = ft.ProgressRing(
-            value=1.0,
-            width=RING_SIZE,
-            height=RING_SIZE,
-            stroke_width=16,
-            color=theme.ACCENT,
-            bgcolor=theme.SURFACE_ALT,
-            stroke_cap=ft.StrokeCap.ROUND,
-        )
-        self.play_icon = ft.Icon(ft.Icons.PLAY_ARROW_ROUNDED, size=88, color=theme.TEXT)
-        play_btn = ft.Container(
-            content=self.play_icon,
-            width=PLAY_SIZE,
-            height=PLAY_SIZE,
-            border_radius=PLAY_SIZE / 2,
-            bgcolor=theme.SURFACE,
-            alignment=ft.Alignment.CENTER,
-            on_click=self._on_play,
-            ink=True,
-        )
-        self.left_btn = self._side_button(ft.Colors.WHITE, ft.Colors.BLACK, self._on_left)
-        self.right_btn = self._side_button(theme.ACCENT, ft.Colors.WHITE, self._on_right)
-        dial = ft.Stack(
-            width=DIAL_W,
-            height=RING_SIZE,
-            controls=[
-                ft.Container(self.ring, left=(DIAL_W - RING_SIZE) / 2, top=0),
-                ft.Container(play_btn, left=(DIAL_W - PLAY_SIZE) / 2, top=(RING_SIZE - PLAY_SIZE) / 2),
-                ft.Container(self.left_btn, left=0, top=(RING_SIZE - SIDE_SIZE) / 2),
-                ft.Container(self.right_btn, right=0, top=(RING_SIZE - SIDE_SIZE) / 2),
-            ],
+        # Mostrador: escala 0-60, ponteiros arrastáveis, anel, play e botões laterais.
+        self.dial = dial = TimerDial(
+            on_play=self._on_play,
+            on_left=self._on_left,
+            on_right=self._on_right,
+            can_drag=self._can_drag,
+            current_seconds=lambda: float(self.engine.cfg.total_sec),
+            on_drag=self._on_dial_drag,
+            on_drag_end=self._on_dial_drag_end,
         )
 
         self.presets_row = ft.Row(
@@ -162,6 +172,7 @@ class TimerView(ft.Column):
             ],
             alignment=ft.MainAxisAlignment.CENTER,
             spacing=6,
+            scroll=ft.ScrollMode.AUTO,  # telas muito estreitas: rola em vez de cortar
         )
 
         self.edit_btn = ft.Container(
@@ -188,6 +199,7 @@ class TimerView(ft.Column):
         self.root = ft.Container(
             expand=True,
             bgcolor=theme.BG,
+            on_size_change=self._on_resize,
             animate=ft.Animation(250, ft.AnimationCurve.EASE_OUT),
             content=ft.Column(
                 [
@@ -210,17 +222,27 @@ class TimerView(ft.Column):
         )
         self.controls = [self.root]
 
-    def _side_button(self, bg: str, fg: str, handler) -> ft.Container:
-        return ft.Container(
-            content=ft.Text("", size=18, weight=ft.FontWeight.W_700, color=fg),
-            width=SIDE_SIZE,
-            height=SIDE_SIZE,
-            border_radius=SIDE_SIZE / 2,
-            bgcolor=bg,
-            alignment=ft.Alignment.CENTER,
-            on_click=handler,
-            ink=True,
-        )
+    # ---------- layout responsivo ----------
+
+    def _on_resize(self, e: ft.LayoutSizeChangeEvent) -> None:
+        width, height = e.width or 0, e.height or 0
+        if width <= 0:
+            return
+        scale = max(0.6, min(1.0, (width - 32) / TIME_BASE_W))
+        dial = min(1.0, (width - 8) / DIAL_W)
+        if height > 0:
+            dial = min(dial, (height - FIXED_H - 110 * scale) / DIAL_W)
+        dial = max(0.55, dial)
+        if abs(scale - self._scale) < 0.01 and abs(dial - self.dial.k) < 0.01:
+            return
+        self._scale = scale
+        self.mm_span.style.size = self.colon_span.style.size = MM_SIZE * scale
+        self.ss_span.style.size = SS_SIZE * scale
+        self.ms_span.style.size = MS_SIZE * scale
+        if abs(dial - self.dial.k) >= 0.01:
+            self.dial.layout(dial)
+            self._render(self.engine.snapshot())
+        self._safe_update()
 
     # ---------- modo ----------
 
@@ -235,8 +257,13 @@ class TimerView(ft.Column):
             self.db.set_setting("timer_last_mode", mode)
         for m, chip in self.mode_chips.items():
             selected = m == mode
+            fg = ft.Colors.WHITE if selected else theme.TEXT_MUTED
             chip.bgcolor = theme.ACCENT if selected else theme.SURFACE_ALT
-            chip.content.color = ft.Colors.WHITE if selected else theme.TEXT_MUTED
+            self._chip_labels[m].color = fg
+            if m in self._chip_infos:
+                info = self._chip_infos[m]
+                info.content.color = fg
+                info.border = ft.Border.all(1.5, fg)
 
         side = {
             STOPWATCH: (None, "Volta"),
@@ -245,10 +272,8 @@ class TimerView(ft.Column):
             EMOM: (None, None),
             AMRAP: (None, "+1"),
         }[mode]
-        for btn, label in zip((self.left_btn, self.right_btn), side):
-            btn.visible = label is not None
-            btn.content.value = label or ""
-            btn.content.size = 14 if label == "Volta" else 18
+        for idx, label in enumerate(side):
+            self.dial.set_side(idx, label)
         self.presets_row.visible = mode == COUNTDOWN
         self.edit_btn.opacity = 0.35 if mode == STOPWATCH else 1.0
         self._render(self.engine.snapshot())
@@ -262,7 +287,7 @@ class TimerView(ft.Column):
 
     def _render(self, s: Snapshot) -> None:
         mm, ss, ms = format_time(s.display_seconds)
-        self.mm_text.value, self.ss_text.value, self.ms_text.value = mm, ss, f".{ms}"
+        self.mm_span.text, self.ss_span.text, self.ms_span.text = mm, ss, f".{ms}"
 
         if s.mode == STOPWATCH:
             color = theme.ACCENT
@@ -288,14 +313,17 @@ class TimerView(ft.Column):
             elif s.mode in (TABATA, EMOM):
                 self.sub_text.value = f"Total restante {format_short(self.engine.total_duration() - s.elapsed)}"
             else:
-                self.sub_text.value = "+1 soma 1 min · +15 soma 15 s"
+                self.sub_text.value = (
+                    "+1 soma 1 min · +15 soma 15 s" if s.running else "Arraste os ponteiros ou use +1 / +15"
+                )
 
         self.phase_text.color = color
-        self.ss_text.color = color
-        self.ms_text.color = color
-        self.ring.color = color
-        self.ring.value = max(0.0, min(1.0, s.progress))
-        self.play_icon.icon = ft.Icons.PAUSE_ROUNDED if s.running else ft.Icons.PLAY_ARROW_ROUNDED
+        self.ss_span.style.color = color
+        self.ms_span.style.color = color
+        self.dial.set_ring(max(0.0, min(1.0, s.progress)), color)
+        self.dial.set_playing(s.running)
+        self.dial.set_time(s.display_seconds)
+        self.dial.set_draggable(self._can_drag())
         self._set_chips_enabled(not s.running)
 
     def _safe_update(self) -> None:
@@ -341,11 +369,14 @@ class TimerView(ft.Column):
         if s.finished:
             if self._last_segment != end_idx:
                 self._last_segment = end_idx
-                await self.alerts.finish()
+                self._open_alarm()
+                await self._sync_background()
+                await self.alerts.start_alarm()
                 await self._flash(theme.ACCENT)
             return
         if self._last_segment not in (-1, s.segment_index):
             await self.alerts.phase_change()
+            self.page.run_task(self._sync_background)  # nova fase: atualiza a notificação
             await self._flash(PHASE_COLORS.get(s.segment.kind, theme.ACCENT))
         self._last_segment = s.segment_index
         whole = math.ceil(s.segment_remaining)
@@ -357,6 +388,151 @@ class TimerView(ft.Column):
         self.engine.start()
         if self.engine.running:
             self.page.run_task(self._loop)
+        self._request_sync()
+
+    # ---------- segundo plano (notificação + alarme do sistema) ----------
+
+    def _request_sync(self) -> None:
+        if self.notifier is not None and self.notifier.enabled and self.page is not None:
+            self.page.run_task(self._sync_background)
+
+    async def _sync_background(self) -> None:
+        """Espelha o estado atual do motor na notificação e no alarme agendado.
+
+        O snapshot é lido dentro do lock: chamadas concorrentes sempre aplicam
+        o estado mais recente, na ordem certa.
+        """
+        if self.notifier is None or not self.notifier.enabled:
+            return
+        async with self._bg_lock:
+            s = self.engine.snapshot()
+            if s.running and not s.finished:
+                multi_phase = s.mode in (TABATA, EMOM, AMRAP)
+                phase = s.segment.label.capitalize() if (multi_phase and s.segment) else ""
+                rounds = f"Round {s.round}/{s.total_rounds}" if s.mode in (TABATA, EMOM) and s.round else ""
+                info = build_running_info(
+                    MODES[s.mode],
+                    phase,
+                    rounds,
+                    count_down=s.mode != STOPWATCH,
+                    phase_remaining=s.segment_remaining,
+                    elapsed=s.elapsed,
+                    total_remaining=self.engine.remaining_total(),
+                )
+                await self.notifier.show_running(info)
+            else:
+                # Terminou com o app em segundo plano: o alarme do sistema já
+                # disparou e precisa continuar visível até o usuário voltar.
+                keep = s.finished and not self.app_visible and self._alarm_dialog is not None
+                await self.notifier.stop(keep_alarm_notification=keep)
+
+    def on_app_lifecycle(self, state: ft.AppLifecycleState) -> None:
+        self.app_visible = state in (ft.AppLifecycleState.RESUME, ft.AppLifecycleState.SHOW)
+
+    # ---------- janela de alarme ----------
+
+    def _open_alarm(self) -> None:
+        if self._alarm_dialog is not None or self.page is None:
+            return
+        cfg = self.engine.cfg
+        if self.mode == COUNTDOWN:
+            detail = f"Descanso de {format_short(self.engine.total_duration())} terminou"
+        elif self.mode == AMRAP:
+            detail = f"{MODES[AMRAP]} terminou · {self.engine.amrap_rounds} rounds"
+        else:
+            detail = f"{MODES[self.mode]} terminou · {cfg.rounds} rounds"
+
+        slider = ft.Slider(
+            min=0,
+            max=100,
+            value=0,
+            active_color=theme.ACCENT,
+            inactive_color=theme.SURFACE_ALT,
+            thumb_color=ft.Colors.WHITE,
+        )
+
+        def on_slide_end(e) -> None:
+            if (slider.value or 0) >= UNLOCK_THRESHOLD:
+                self.page.run_task(self._dismiss_alarm, False)
+            else:
+                slider.value = 0  # volta ao início: precisa deslizar até o fim
+                slider.update()
+
+        slider.on_change_end = on_slide_end
+
+        dialog = ft.AlertDialog(
+            modal=True,
+            bgcolor=theme.SURFACE,
+            icon=ft.Icon(ft.Icons.ALARM, size=56, color=theme.ACCENT),
+            title=ft.Text("TEMPO ESGOTADO", weight=ft.FontWeight.W_700, text_align=ft.TextAlign.CENTER),
+            content=ft.Column(
+                [
+                    ft.Text(detail, color=theme.TEXT_MUTED, text_align=ft.TextAlign.CENTER),
+                    ft.Container(height=12),
+                    ft.Row(
+                        [
+                            ft.Text("Deslize para desbloquear", color=theme.TEXT, weight=ft.FontWeight.W_600),
+                            ft.Icon(ft.Icons.ARROW_FORWARD, size=18, color=theme.ACCENT),
+                        ],
+                        alignment=ft.MainAxisAlignment.CENTER,
+                        spacing=6,
+                    ),
+                    slider,
+                ],
+                tight=True,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                width=300,
+            ),
+            actions=[
+                ft.FilledButton(
+                    "Reset",
+                    icon=ft.Icons.REPLAY,
+                    style=ft.ButtonStyle(bgcolor=theme.SURFACE_ALT, color=ft.Colors.WHITE),
+                    on_click=lambda _: self.page.run_task(self._dismiss_alarm, True),
+                ),
+            ],
+            actions_alignment=ft.MainAxisAlignment.CENTER,
+            # Botão "voltar" do Android também desliga o alarme.
+            on_dismiss=lambda _: self.page.run_task(self._dismiss_alarm, False, False),
+        )
+        self._alarm_dialog = dialog
+        self.page.show_dialog(dialog)
+
+    async def _dismiss_alarm(self, reset: bool, close: bool = True) -> None:
+        dialog, self._alarm_dialog = self._alarm_dialog, None
+        await self.alerts.stop_alarm()
+        if self.notifier is not None:
+            await self.notifier.dismiss_alarm()
+        if dialog is not None and close:
+            try:
+                self.page.pop_dialog()
+            except Exception:
+                pass
+        if reset:
+            self._on_reset(None)
+
+    # ---------- arraste dos ponteiros ----------
+
+    def _can_drag(self) -> bool:
+        return self.mode == COUNTDOWN and not self.engine.running
+
+    def _on_dial_drag(self, seconds: int) -> None:
+        """Durante o arraste: só atualiza o motor e a tela (salva no fim)."""
+        cfg = TimerConfig.from_dict(self.engine.cfg.to_dict())
+        cfg.total_sec = seconds
+        self.engine.configure(cfg)
+        self._last_segment = -1
+        self._last_whole = None
+        self._render(self.engine.snapshot())
+        self._safe_update()
+
+    def _on_dial_drag_end(self, seconds: int) -> None:
+        cfg = TimerConfig.from_dict(self.engine.cfg.to_dict())
+        cfg.total_sec = max(5, seconds)
+        self._save_cfg(cfg)
+        self.engine.configure(cfg)
+        self._render(self.engine.snapshot())
+        self._safe_update()
 
     # ---------- handlers ----------
 
@@ -366,9 +542,19 @@ class TimerView(ft.Column):
         self._select_mode(e.control.data)
         self.update()
 
+    def _on_mode_help(self, e: ft.Event[ft.Container]) -> None:
+        mode = e.control.data
+        dialog = ft.AlertDialog(
+            title=ft.Text(MODES[mode]),
+            content=ft.Text(MODE_HELP[mode], size=15),
+            actions=[ft.TextButton("Entendi", on_click=lambda _: self.page.pop_dialog())],
+        )
+        self.page.show_dialog(dialog)
+
     def _on_play(self, e) -> None:
         if self.engine.running:
             self.engine.pause()
+            self._request_sync()
         else:
             if self.engine.finished:
                 self.engine.reset()
@@ -383,6 +569,7 @@ class TimerView(ft.Column):
         self._last_whole = None
         self._render(self.engine.snapshot())
         self.update()
+        self._request_sync()
 
     def _on_left(self, e) -> None:
         if self.mode == COUNTDOWN:
@@ -405,6 +592,8 @@ class TimerView(ft.Column):
         if was_finished:
             self._last_segment = -1
             self._start()
+        else:
+            self._request_sync()  # fim mudou: reagenda o alarme do sistema
         self._render(self.engine.snapshot())
         self.update()
 
@@ -423,6 +612,8 @@ class TimerView(ft.Column):
 
     def start_rest(self, seconds: int) -> None:
         """Chamado pela ficha de treino: inicia o descanso do exercício sem alterar o padrão salvo."""
+        if self._alarm_dialog is not None:
+            self.page.run_task(self._dismiss_alarm, False)
         self.engine.pause()
         self._select_mode(COUNTDOWN)
         self.engine.configure(TimerConfig(mode=COUNTDOWN, total_sec=max(5, int(seconds))))

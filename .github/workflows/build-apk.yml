@@ -3,6 +3,7 @@ name: Build APK
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 jobs:
@@ -19,6 +20,8 @@ jobs:
   apk:
     needs: test
     runs-on: ubuntu-latest
+    env:
+      FLET_CLI_NO_RICH_OUTPUT: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,11 +32,18 @@ jobs:
           distribution: temurin
           java-version: "17"
       - name: Instalar Flet CLI
-        run: pip install "flet[all]==1.1.4"
+        run: pip install "flet[all]==1.1.4" flet-android-notifications==0.12.0
+      # 1ª passada: gera build/flutter. Pode falhar no Gradle (falta o
+      # desugaring que o patch adiciona), por isso não interrompe o job.
+      - name: Gerar projeto Android
+        run: flet build apk --yes --no-rich-output || echo "1ª passada falhou; o patch corrige e a 2ª passada gera o APK"
+      - name: Aplicar patch (notificações, alarme, tela cheia)
+        run: python scripts/patch_android.py build/flutter
+      # 2ª passada: o template não é re-gerado (hash igual), então o patch fica.
       - name: Gerar APK
-        env:
-          FLET_CLI_NO_RICH_OUTPUT: "1"
         run: flet build apk --yes --no-rich-output
+      - name: Conferir AndroidManifest
+        run: python scripts/patch_android.py build/flutter --check
       - uses: actions/upload-artifact@v4
         with:
           name: app-treino-apk

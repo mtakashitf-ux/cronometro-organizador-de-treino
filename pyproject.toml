@@ -1,11 +1,12 @@
 [project]
 name = "app-treino"
-version = "0.1.0"
+version = "0.2.0"
 description = "Cronômetro e organizador de treinos 100% offline"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "flet==1.1.4",
     "flet-audio==1.1.4",
+    "flet-android-notifications==0.12.0",
 ]
 
 [tool.flet]
@@ -15,3 +16,15 @@ company = "Mauro Takashi"
 
 [tool.flet.app]
 path = "src"
+
+# Notificação com o tempo correndo, alarme agendado (toca com a tela desligada)
+# e alarme em tela cheia. O foreground service e os receivers do alarme são
+# adicionados por scripts/patch_android.py depois do primeiro `flet build apk`.
+[tool.flet.android.permission]
+"android.permission.POST_NOTIFICATIONS" = true
+"android.permission.USE_EXACT_ALARM" = true
+"android.permission.SCHEDULE_EXACT_ALARM" = true
+"android.permission.USE_FULL_SCREEN_INTENT" = true
+"android.permission.WAKE_LOCK" = true
+"android.permission.VIBRATE" = true
+"android.permission.RECEIVE_BOOT_COMPLETED" = true
