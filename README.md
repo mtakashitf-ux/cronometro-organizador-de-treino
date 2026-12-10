@@ -97,7 +97,11 @@ python -m unittest discover -s tests -v
 - [x] Etapa 4: APK
 - [x] Alarme com janela de desbloqueio, notificação e alarme com tela desligada
 - [x] Dashboard (frequência e evolução de carga), registro por série com aquecimento, placar de WOD
-- [ ] Futuro: gamificação
+
+### Próximos passos
+
+- [ ] **UI/UX detalhado**: identidade visual própria (logomarca, ícone do app e tela de abertura), paleta e tipografia definidas num guia de estilo, ícones consistentes entre as telas, animações de transição e revisão de acessibilidade (contraste, tamanho de toque e textos)
+- [ ] Gamificação: XP e níveis, ofensiva (streak), lootbox e personagem com inventário
 
 ## Gerar o APK
 
